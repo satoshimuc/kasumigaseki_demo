@@ -1,0 +1,9 @@
+
+{
+  "name": "fav Journey Companion",
+  "description": "A LINE Mini App designed to build long-term relationships with hotel guests through travel missions and personalized hotel diagnosis.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
