@@ -1,98 +1,308 @@
-
-import React, { useState, useCallback } from 'react';
-import { AppStep, UserPreferences } from './types';
-import Welcome from './components/Welcome';
-import MissionQuestions from './components/MissionQuestions';
-import MissionResult from './components/MissionResult';
-import HotelDiagnosis from './components/HotelDiagnosis';
-import Dashboard from './components/Dashboard';
-import PostStay from './components/PostStay';
+import React, { useState, useCallback, useEffect } from 'react'
+import type { Task, ChatMessage, NotionConfig, ActiveTab } from './types'
+import { parseTaskInput, formatDueDate, priorityLabel } from './lib/taskParser'
+import { loadTasks, saveTasks, loadMessages, saveMessages, loadNotionConfig, saveNotionConfig, generateId } from './lib/store'
+import { createPage, syncAllTasks } from './lib/notionApi'
+import ChatView from './components/ChatView'
+import TaskList from './components/TaskList'
+import NotionModal from './components/NotionModal'
 
 const App: React.FC = () => {
-  const [step, setStep] = useState<AppStep>(AppStep.WELCOME);
-  const [preferences, setPreferences] = useState<UserPreferences>({
-    timing: '',
-    companion: '',
-    nextSearch: ''
-  });
-  const [userStatus, setUserStatus] = useState({
-    points: 100,
-    tags: [] as string[],
-    hasCheckedIn: false,
-    hasTakenGacha: false
-  });
+  const [tasks, setTasks] = useState<Task[]>(loadTasks)
+  const [messages, setMessages] = useState<ChatMessage[]>(loadMessages)
+  const [notionConfig, setNotionConfig] = useState<NotionConfig>(loadNotionConfig)
+  const [activeTab, setActiveTab] = useState<ActiveTab>('chat')
+  const [showNotion, setShowNotion] = useState(false)
+  const [syncing, setSyncing] = useState(false)
 
-  const handleStartMission = () => setStep(AppStep.MISSION_QUESTIONS);
+  // Persist state
+  useEffect(() => { saveTasks(tasks) }, [tasks])
+  useEffect(() => { saveMessages(messages) }, [messages])
 
-  const handleMissionComplete = (prefs: UserPreferences) => {
-    setPreferences(prefs);
-    // Simulate tag addition based on answers
-    const newTags = [prefs.companion, prefs.timing];
-    setUserStatus(prev => ({ ...prev, tags: [...prev.tags, ...newTags] }));
-    setStep(AppStep.MISSION_RESULT);
-  };
-
-  const handleGoToDiagnosis = () => setStep(AppStep.HOTEL_DIAGNOSIS);
-  
-  const handleDiagnosisComplete = (hotel: string) => {
-    setUserStatus(prev => ({ ...prev, tags: [...prev.tags, `Interested in ${hotel}`] }));
-    setStep(AppStep.DASHBOARD);
-  };
-
-  const handleSimulationCheckIn = () => {
-    setUserStatus(prev => ({ ...prev, hasCheckedIn: true }));
-    setStep(AppStep.POST_STAY_ACTION);
-  };
-
-  const renderStep = () => {
-    switch (step) {
-      case AppStep.WELCOME:
-        return <Welcome onStart={handleStartMission} />;
-      case AppStep.MISSION_QUESTIONS:
-        return <MissionQuestions onComplete={handleMissionComplete} />;
-      case AppStep.MISSION_RESULT:
-        return <MissionResult preferences={preferences} onNext={handleGoToDiagnosis} />;
-      case AppStep.HOTEL_DIAGNOSIS:
-        return <HotelDiagnosis onComplete={handleDiagnosisComplete} />;
-      case AppStep.DASHBOARD:
-        return <Dashboard status={userStatus} onCheckIn={handleSimulationCheckIn} />;
-      case AppStep.POST_STAY_ACTION:
-        return <PostStay onReturn={() => setStep(AppStep.DASHBOARD)} />;
-      default:
-        return <Welcome onStart={handleStartMission} />;
+  const addMessage = useCallback((role: 'user' | 'system', text: string, taskId?: string) => {
+    const msg: ChatMessage = {
+      id: generateId(),
+      role,
+      text,
+      timestamp: new Date().toISOString(),
+      taskId,
     }
-  };
+    setMessages((prev) => [...prev, msg])
+  }, [])
+
+  const handleChatSend = useCallback((text: string) => {
+    addMessage('user', text)
+
+    // Commands
+    if (text.startsWith('/')) {
+      const cmd = text.slice(1).trim().toLowerCase()
+
+      if (cmd === 'list' || cmd === 'ls') {
+        setTasks((current) => {
+          const pending = current.filter((t) => t.status !== 'done')
+          if (pending.length === 0) {
+            addMessage('system', 'タスクはありません')
+          } else {
+            const list = pending.map((t, i) => `${i + 1}. ${t.title}`).join('\n')
+            addMessage('system', list)
+          }
+          return current
+        })
+        return
+      }
+
+      const doneMatch = cmd.match(/^done\s+(\d+)$/)
+      if (doneMatch) {
+        const idx = parseInt(doneMatch[1], 10) - 1
+        setTasks((current) => {
+          const pending = current.filter((t) => t.status !== 'done')
+          if (idx < 0 || idx >= pending.length) {
+            addMessage('system', 'タスク番号が見つかりません')
+            return current
+          }
+          const target = pending[idx]
+          addMessage('system', `完了 ── 「${target.title}」`)
+          return current.map((t) =>
+            t.id === target.id
+              ? { ...t, status: 'done' as const, completedAt: new Date().toISOString() }
+              : t
+          )
+        })
+        return
+      }
+
+      const deleteMatch = cmd.match(/^(delete|del|rm)\s+(\d+)$/)
+      if (deleteMatch) {
+        const idx = parseInt(deleteMatch[2], 10) - 1
+        setTasks((current) => {
+          if (idx < 0 || idx >= current.length) {
+            addMessage('system', 'タスク番号が見つかりません')
+            return current
+          }
+          const target = current[idx]
+          addMessage('system', `削除 ── 「${target.title}」`)
+          return current.filter((t) => t.id !== target.id)
+        })
+        return
+      }
+
+      if (cmd === 'notion') {
+        setShowNotion(true)
+        return
+      }
+
+      if (cmd === 'clear') {
+        setMessages([])
+        addMessage('system', 'チャット履歴をクリアしました')
+        return
+      }
+
+      if (cmd === 'help') {
+        addMessage('system', [
+          '使い方:',
+          '・タスク名を入力 → 登録',
+          '・「急ぎ」「明日まで」等で優先度・期限設定',
+          '・/done N → N番目を完了',
+          '・/del N → N番目を削除',
+          '・/list → 一覧表示',
+          '・/notion → Notion連携設定',
+          '・/clear → 履歴クリア',
+        ].join('\n'))
+        return
+      }
+
+      addMessage('system', '不明なコマンドです。/help で使い方を確認できます。')
+      return
+    }
+
+    // Parse as task
+    const parsed = parseTaskInput(text)
+    if (!parsed) {
+      addMessage('system', 'タスクを認識できませんでした。もう一度お試しください。')
+      return
+    }
+
+    const newTask: Task = {
+      id: generateId(),
+      title: parsed.title,
+      priority: parsed.priority,
+      status: 'todo',
+      dueDate: parsed.dueDate,
+      createdAt: new Date().toISOString(),
+    }
+
+    setTasks((prev) => [...prev, newTask])
+
+    // Build response
+    const parts: string[] = [`登録 ── 「${parsed.title}」`]
+    if (parsed.priority !== 'medium') {
+      parts.push(`優先度: ${priorityLabel(parsed.priority)}`)
+    }
+    if (parsed.dueDate) {
+      parts.push(`期限: ${formatDueDate(parsed.dueDate)}`)
+    }
+    addMessage('system', parts.join('\n'), newTask.id)
+
+    // Sync to Notion if connected
+    if (notionConfig.connected) {
+      createPage(notionConfig, newTask).then((pageId) => {
+        if (pageId) {
+          setTasks((prev) =>
+            prev.map((t) => (t.id === newTask.id ? { ...t, notionPageId: pageId } : t))
+          )
+        }
+      })
+    }
+  }, [addMessage, notionConfig])
+
+  const handleToggleStatus = useCallback((id: string) => {
+    setTasks((prev) =>
+      prev.map((t) => {
+        if (t.id !== id) return t
+        const cycle = { todo: 'in_progress', in_progress: 'done', done: 'todo' } as const
+        const newStatus = cycle[t.status]
+        return {
+          ...t,
+          status: newStatus,
+          completedAt: newStatus === 'done' ? new Date().toISOString() : undefined,
+        }
+      })
+    )
+  }, [])
+
+  const handleDeleteTask = useCallback((id: string) => {
+    setTasks((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  const handleNotionSave = useCallback((config: NotionConfig) => {
+    setNotionConfig(config)
+    saveNotionConfig(config)
+  }, [])
+
+  const handleNotionSync = useCallback(async () => {
+    setSyncing(true)
+    const updated = await syncAllTasks(notionConfig, tasks)
+    setTasks(updated)
+    setSyncing(false)
+  }, [notionConfig, tasks])
 
   return (
-    <div className="min-h-screen max-w-md mx-auto bg-stone-50 shadow-lg relative flex flex-col">
-      <header className="py-4 px-6 bg-white border-b border-stone-200 flex justify-between items-center sticky top-0 z-50">
-        <div className="text-xl font-bold tracking-widest fav-text-accent">fav</div>
-        <div className="text-xs text-stone-400 bg-stone-100 px-2 py-1 rounded">MEMBER STATUS</div>
+    <div className="h-screen max-w-md mx-auto flex flex-col" style={{ backgroundColor: '#faf9f7' }}>
+      {/* Header */}
+      <header
+        className="flex items-center justify-between px-5 py-4 border-b"
+        style={{ borderColor: '#e8e5e1', backgroundColor: '#faf9f7' }}
+      >
+        <h1
+          className="text-lg font-light tracking-[0.3em]"
+          style={{ color: '#1a1a1a' }}
+        >
+          務
+        </h1>
+        <div className="flex items-center gap-3">
+          {notionConfig.connected && (
+            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: '#5a8a6a' }} />
+          )}
+          <button
+            onClick={() => setShowNotion(true)}
+            className="text-xs tracking-wider py-1 px-3 rounded-full transition-colors"
+            style={{
+              color: '#8c8c8c',
+              border: '1px solid #e8e5e1',
+            }}
+          >
+            Notion
+          </button>
+        </div>
       </header>
 
-      <main className="flex-grow pb-24">
-        {renderStep()}
-      </main>
+      {/* Content */}
+      <div className="flex-1 overflow-hidden">
+        {activeTab === 'chat' ? (
+          <ChatView messages={messages} onSend={handleChatSend} />
+        ) : (
+          <TaskList
+            tasks={tasks}
+            onToggleStatus={handleToggleStatus}
+            onDelete={handleDeleteTask}
+          />
+        )}
+      </div>
 
-      {/* Persistent Navigation for Dashboard State */}
-      {step === AppStep.DASHBOARD && (
-        <nav className="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t border-stone-200 py-3 px-8 flex justify-between z-50">
-          <button onClick={() => setStep(AppStep.DASHBOARD)} className="flex flex-col items-center">
-             <div className="w-6 h-6 bg-emerald-800 rounded-full mb-1"></div>
-             <span className="text-[10px] text-emerald-900 font-bold">HOME</span>
-          </button>
-          <button onClick={() => setStep(AppStep.HOTEL_DIAGNOSIS)} className="flex flex-col items-center">
-             <div className="w-6 h-6 border border-stone-300 rounded-full mb-1"></div>
-             <span className="text-[10px] text-stone-500">DIAGNOSIS</span>
-          </button>
-          <button className="flex flex-col items-center opacity-40">
-             <div className="w-6 h-6 border border-stone-300 rounded-full mb-1"></div>
-             <span className="text-[10px] text-stone-500">RESERVE</span>
-          </button>
-        </nav>
+      {/* Tab bar */}
+      <nav
+        className="flex border-t"
+        style={{ borderColor: '#e8e5e1', backgroundColor: '#faf9f7' }}
+      >
+        <button
+          onClick={() => setActiveTab('chat')}
+          className="flex-1 flex flex-col items-center gap-1 py-3 transition-colors"
+        >
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke={activeTab === 'chat' ? '#1a1a1a' : '#c0c0c0'}
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          <span
+            className="text-[10px] tracking-widest"
+            style={{ color: activeTab === 'chat' ? '#1a1a1a' : '#c0c0c0' }}
+          >
+            チャット
+          </span>
+        </button>
+        <button
+          onClick={() => setActiveTab('tasks')}
+          className="flex-1 flex flex-col items-center gap-1 py-3 transition-colors relative"
+        >
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke={activeTab === 'tasks' ? '#1a1a1a' : '#c0c0c0'}
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M9 11l3 3L22 4" />
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+          </svg>
+          <span
+            className="text-[10px] tracking-widest"
+            style={{ color: activeTab === 'tasks' ? '#1a1a1a' : '#c0c0c0' }}
+          >
+            タスク
+          </span>
+          {tasks.filter((t) => t.status !== 'done').length > 0 && (
+            <span
+              className="absolute top-2 right-1/4 w-4 h-4 rounded-full text-[9px] flex items-center justify-center"
+              style={{ backgroundColor: '#2d2d2d', color: '#faf9f7' }}
+            >
+              {tasks.filter((t) => t.status !== 'done').length}
+            </span>
+          )}
+        </button>
+      </nav>
+
+      {/* Notion modal */}
+      {showNotion && (
+        <NotionModal
+          config={notionConfig}
+          onSave={handleNotionSave}
+          onClose={() => setShowNotion(false)}
+          onSync={handleNotionSync}
+          syncing={syncing}
+        />
       )}
     </div>
-  );
-};
+  )
+}
 
-export default App;
+export default App

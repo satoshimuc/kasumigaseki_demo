@@ -1,25 +1,43 @@
-
 <!DOCTYPE html>
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>fav Journey Companion</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>務 - タスク管理</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500&display=swap" rel="stylesheet">
     <style>
+        * {
+            -webkit-tap-highlight-color: transparent;
+        }
+        html, body, #root {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
         body {
-            font-family: 'Noto Sans JP', sans-serif;
-            background-color: #fcfbf9;
-            color: #333;
+            font-family: 'Noto Sans JP', -apple-system, BlinkMacSystemFont, sans-serif;
+            background-color: #f0efe9;
+            color: #1a1a1a;
+            -webkit-font-smoothing: antialiased;
         }
-        .fav-accent {
-            background-color: #4a5d4e;
+        /* Scrollbar */
+        ::-webkit-scrollbar { width: 3px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #d0cdc7; border-radius: 3px; }
+        /* Input focus */
+        input:focus { outline: none; }
+        /* Smooth transitions */
+        button { cursor: pointer; -webkit-user-select: none; user-select: none; }
+        /* Chat message animation */
+        @keyframes fadeInUp {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
         }
-        .fav-text-accent {
-            color: #4a5d4e;
-        }
+        .chat-msg { animation: fadeInUp 0.2s ease-out; }
+        /* Whitespace pre-wrap for multi-line messages */
+        .msg-text { white-space: pre-wrap; }
     </style>
 <script type="importmap">
 {
@@ -30,9 +48,8 @@
   }
 }
 </script>
-<link rel="stylesheet" href="/index.css">
 </head>
-<body class="antialiased">
+<body>
     <div id="root"></div>
 <script type="module" src="/index.tsx"></script>
 </body>
